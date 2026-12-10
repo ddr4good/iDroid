@@ -39,11 +39,12 @@ def recv_exact(s, n):
 
 
 def read_message(s):
-    """('frame', (w, h, seq, rgba)) or ('power', on)."""
+    """('frame', (w, h, seq, rgba)), ('power', on), or (None, None) for an unknown magic."""
     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
     if magic == POWER:
         return "power", bool(a)
-    assert magic == FRAME, hex(magic)
+    if magic != FRAME:
+        return None, None
     return "frame", (a, b, c, recv_exact(s, a * b * 4))
 
 
@@ -59,10 +60,12 @@ class Frames(threading.Thread):
         try:
             while True:
                 kind, f = read_message(self.sock)
+                if kind is None:
+                    continue
                 with self.cond:
                     if kind == "power":
                         self.on = f
-                    else:
+                    elif kind == "frame" and f[0] and f[1]:
                         self.last, self.count, self.at = f, self.count + 1, time.time()
                         if self.keep is not None:
                             self.keep.append(f)
@@ -89,10 +92,11 @@ def write_png(path, w, h, rgba):
     rows = b"".join(b"\0" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) +
-                chunk(b"IDAT", zlib.compress(rows, 3)) + chunk(b"IEND", b""))
+                chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b""))
 
 
 def touch(s, phase, x, y, finger=0):
+    x, y = (min(1.0, max(0.0, v)) for v in (x, y))
     s.sendall(struct.pack("<3I2f", TOUCH, finger, phase, x, y))
 
 
@@ -136,7 +140,7 @@ def listen(path, seconds):
         if elapsed >= seconds:
             break
     total = int(seconds * rate) * frame
-    out += bytes(max(0, total - len(out)))
+    out = out[:total] + bytes(max(0, total - len(out)))  # never more than asked for
     with wave.open(path, "wb") as w:
         w.setnchannels(channels)
         w.setsampwidth(bits // 8)
@@ -243,4 +247,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except (ValueError, KeyError):
+        sys.exit(__doc__)
